@@ -37,6 +37,12 @@
     --brand-soft:rgba(230,255,86,.14);
     --brand-line:rgba(4,0,219,.55);
 
+    /* Fuel ramp. Order is load-bearing: these seven in this sequence clear the
+       CVD, normal-vision and contrast checks against --panel. Reordering or
+       substituting a hue breaks that — re-validate if you change them. */
+    --f-coal:#338ced; --f-gas:#e76624; --f-wind:#00a888; --f-solar:#d28e05;
+    --f-geo:#e24d8b;  --f-bio:#0aac23; --f-hydro:#9887ef; --f-other:#6e7681;
+
     --font:'Reddit Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
     --radius:12px;
   }
@@ -127,6 +133,27 @@
   .out ul{padding-left:20px;margin:8px 0}
   .out li{margin:5px 0}
   .out a{color:var(--link)}
+  /* generation mix */
+  .gs{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:14px;margin-bottom:10px}
+  .gs-h{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:11px}
+  .gs-h b{font-size:13px;font-weight:600}
+  .gs-h span{font-size:11px;color:var(--dim);text-align:right;flex-shrink:0}
+  .gs-bar{display:flex;gap:2px;height:14px;margin-bottom:12px}
+  .gs-bar i{display:block;border-radius:2px;min-width:2px}
+  .gs-bar i:first-child{border-radius:4px 2px 2px 4px}
+  .gs-bar i:last-child{border-radius:2px 4px 4px 2px}
+  /* One column: at phone width two columns clip the longer fuel names, and a
+     truncated legend defeats the point of labelling every segment. */
+  .gs-l{list-style:none;margin:0;padding:0;display:grid;gap:7px}
+  .gs-l li{display:flex;align-items:center;gap:8px;font-size:13px;min-width:0}
+  .gs-l em{width:9px;height:9px;border-radius:2px;flex-shrink:0}
+  .gs-l span{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .gs-l b{margin-left:auto;padding-left:4px;font-weight:600;font-variant-numeric:tabular-nums}
+  .gs-l u{text-decoration:none;color:var(--dim);font-size:12px;flex-shrink:0;
+    font-variant-numeric:tabular-nums;min-width:46px;text-align:right}
+  .gs-foot{margin-top:11px;font-size:11px;color:var(--dim)}
+
   .gsuggest{margin-top:18px;overflow-x:auto;-webkit-overflow-scrolling:touch}
   .sources{margin-top:22px;padding-top:14px;border-top:1px solid var(--line);font-size:13px}
   .sources div{margin:5px 0}
@@ -166,7 +193,10 @@
   </header>
 
   <main>
-    <section id="t-brief"></section>
+    <section id="t-brief">
+      <div id="gridBox"></div>
+      <div id="briefList"></div>
+    </section>
 
     <section id="t-deals" class="hide"></section>
 
@@ -200,12 +230,25 @@
 
 <script>
 // ---- configure these two ----------------------------------------------
-const CLIENT_ID   = '995649008690-6ai6i6ippnt9j01f8avql4kib5uign76.apps.googleusercontent.com';           // ends in .apps.googleusercontent.com
-const BACKEND_URL = 'https://script.google.com/macros/s/AKfycbwo8EueuKcNtePtz26mHqdYVdjfLqqzGXL63cp9vopdOcxbuQH1nfPuuQOMPoI0tUAKFw/exec';    // ends in /exec
+const CLIENT_ID   = 'PASTE_GOOGLE_CLIENT_ID';           // ends in .apps.googleusercontent.com
+const BACKEND_URL = 'PASTE_APPS_SCRIPT_WEB_APP_URL';    // ends in /exec
 // -----------------------------------------------------------------------
 
 let idToken = null;
-let cache = { brief: [], deals: [], notes: [], primer: { next: null, left: 0, total: 0 }, synthesis: null, updated: null };
+let cache = { brief: [], deals: [], notes: [], primer: { next: null, left: 0, total: 0 },
+              synthesis: null, grid: null, updated: null };
+
+// Ember names its series loosely across geographies, so match rather than
+// look up. Order is the bar's draw order and is validated — see the --f-* note.
+const FUELS = [
+  { key: 'coal',  test: /coal/i,       label: 'Coal',       css: 'var(--f-coal)'  },
+  { key: 'gas',   test: /gas/i,        test2: /fossil/i,    label: 'Gas',  css: 'var(--f-gas)' },
+  { key: 'wind',  test: /wind/i,       label: 'Wind',       css: 'var(--f-wind)'  },
+  { key: 'solar', test: /solar/i,      label: 'Solar',      css: 'var(--f-solar)' },
+  { key: 'geo',   test: /geotherm/i,   label: 'Geothermal', css: 'var(--f-geo)'   },
+  { key: 'bio',   test: /bio/i,        label: 'Bioenergy',  css: 'var(--f-bio)'   },
+  { key: 'hydro', test: /hydro/i,      label: 'Hydro',      css: 'var(--f-hydro)' }
+];
 
 window.onGoogleCredential = function (res) {
   idToken = res.credential;
@@ -244,28 +287,97 @@ async function call(action, extra) {
 }
 
 async function loadData() {
-  render('brief', '<div class="empty"><span class="spin"></span></div>');
+  document.getElementById('briefList').innerHTML = '<div class="empty"><span class="spin"></span></div>';
   try {
     cache = await call('data');
     document.getElementById('stamp').textContent = cache.updated
       ? 'updated ' + new Date(cache.updated).toLocaleString('en-PH', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
       : '';
-    drawBrief(); drawDeals(); drawPrimer(); drawNotes();
+    drawGrid(); drawBrief(); drawDeals(); drawPrimer(); drawNotes();
   } catch (e) {
-    render('brief', '<div class="empty">' + esc(e.message) + '</div>');
+    document.getElementById('briefList').innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
   }
 }
 
 /* ------------------------------------------------------------------ brief */
 
+function drawGrid() {
+  const box = document.getElementById('gridBox');
+  const g = cache.grid;
+  if (!g || !g.mix || !g.mix.length) { box.innerHTML = ''; return; }
+
+  // fold Ember's series into the fixed fuel set; anything unrecognised is Other
+  const byKey = {};
+  let other = 0, otherDelta = 0;
+  g.mix.forEach(function (m) {
+    const f = FUELS.filter(function (x) {
+      return x.test.test(m.series) && !(x.test2 && x.test2.test(m.series));
+    })[0];
+    if (!f) { other += m.pct; otherDelta += (m.delta || 0); return; }
+    if (!byKey[f.key]) byKey[f.key] = { pct: 0, delta: 0, has: false };
+    byKey[f.key].pct += m.pct;
+    if (m.delta !== null) { byKey[f.key].delta += m.delta; byKey[f.key].has = true; }
+  });
+
+  const parts = FUELS.filter(function (f) { return byKey[f.key] && byKey[f.key].pct >= 0.05; })
+    .map(function (f) {
+      return { label: f.label, css: f.css, pct: byKey[f.key].pct,
+               delta: byKey[f.key].has ? byKey[f.key].delta : null };
+    });
+  if (other >= 0.05) parts.push({ label: 'Other', css: 'var(--f-other)', pct: other,
+                                  delta: otherDelta ? otherDelta : null });
+
+  const pc = function (n) { return (Math.round(n * 10) / 10).toFixed(1); };
+  const dl = function (d) {
+    if (d === null || Math.abs(d) < 0.2) return '';
+    return (d > 0 ? '+' : '\u2212') + Math.abs(Math.round(d * 10) / 10) + 'pp';
+  };
+
+  // bar keeps the fixed order; the list is sorted by share so it reads as a ranking
+  const bar = parts.map(function (p) {
+    return '<i style="width:' + p.pct + '%;background:' + p.css + '" title="' +
+      esc(p.label) + ' ' + pc(p.pct) + '%"></i>';
+  }).join('');
+
+  const list = parts.slice().sort(function (a, b) { return b.pct - a.pct; }).map(function (p) {
+    return '<li><em style="background:' + p.css + '"></em>' +
+      '<span>' + esc(p.label) + '</span><b>' + pc(p.pct) + '%</b>' +
+      '<u>' + dl(p.delta) + '</u></li>';
+  }).join('');
+
+  box.innerHTML =
+    '<div class="gs">' +
+      '<div class="gs-h"><b>PH generation mix</b><span>' + esc(monthName(g.as_of)) +
+        ' \u00b7 Ember</span></div>' +
+      '<div class="gs-bar" role="img" aria-label="Generation mix for ' + esc(monthName(g.as_of)) + ': ' +
+        esc(parts.map(function (p) { return p.label + ' ' + pc(p.pct) + ' percent'; }).join(', ')) +
+        '">' + bar + '</div>' +
+      '<ul class="gs-l">' + list + '</ul>' +
+      '<div class="gs-foot">' + g.total_twh + ' TWh generated' +
+        (g.compare ? ' \u00b7 change vs ' + esc(monthName(g.compare)) : '') +
+        ' \u00b7 monthly data, lags by a month or two</div>' +
+    '</div>';
+}
+
+function monthName(ym) {
+  if (!ym) return '';
+  const p = String(ym).split('-');
+  const d = new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, 1));
+  return d.toLocaleDateString('en-PH', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
 function drawBrief() {
-  if (!cache.brief.length) return render('brief', '<div class="empty">Nothing yet. Run <code>testIngest</code> once in Apps Script.</div>');
-  render('brief', cache.brief.map(function (r, i) {
+  const box = document.getElementById('briefList');
+  if (!cache.brief.length) {
+    box.innerHTML = '<div class="empty">Nothing yet. Run <code>testIngest</code> once in Apps Script.</div>';
+    return;
+  }
+  box.innerHTML = cache.brief.map(function (r, i) {
     return '<article class="card" data-i="' + i + '" data-kind="brief">' +
       '<h3>' + esc(r.title) + '</h3>' +
       '<div class="sub"><span class="tag">' + esc(r.topic) + '</span><span>' + esc(r.source) + '</span><span>' + ago(r.date) + '</span></div>' +
       '<div class="expand hide"></div></article>';
-  }).join(''));
+  }).join('');
 }
 
 function drawDeals() {
